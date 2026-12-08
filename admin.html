@@ -125,7 +125,25 @@
           </div>
 
           <div class="border-t pt-4 space-y-3">
-            <h3 class="text-sm font-semibold">3. Bốc thăm may mắn</h3>
+            <h3 class="text-sm font-semibold">3. Hậu kiểm hình ảnh nhân viên</h3>
+            <p class="text-xs text-slate-600">Đối chiếu thủ công ảnh selfie điểm danh vào/ra với ảnh hồ sơ theo đúng mã nhân viên. Ảnh trên máy tính được ưu tiên; nếu không có thì dùng ảnh từ Google Drive.</p>
+            <div class="grid gap-3 md:grid-cols-3">
+              <label class="text-sm">Ngày hậu kiểm<input type="date" id="audit-date" class="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"></label>
+              <label class="text-sm md:col-span-2">Google Drive Folder ID (chứa ảnh tên dạng NV001.jpg)<input id="audit-drive-folder" type="text" placeholder="Dán ID thư mục Google Drive" class="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"></label>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="saveAuditDriveFolder()" class="rounded-lg border border-slate-300 px-4 py-2 text-sm">Kết nối Drive</button>
+              <label class="cursor-pointer rounded-lg border border-slate-300 px-4 py-2 text-sm hover:bg-slate-50">Chọn thư mục ảnh trên máy tính<input id="audit-local-folder" type="file" class="hidden" webkitdirectory directory multiple accept="image/*"></label>
+              <button onclick="loadImageAudit()" class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Tải danh sách hậu kiểm</button>
+              <span id="audit-local-status" class="self-center text-xs text-slate-500">Chưa chọn thư mục máy tính.</span>
+            </div>
+            <div id="audit-msg" class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm" aria-live="polite">Chọn ngày, kết nối Drive và/hoặc chọn thư mục ảnh máy tính, sau đó tải danh sách.</div>
+            <div id="audit-summary" class="hidden grid grid-cols-2 gap-2 sm:grid-cols-4 text-sm"></div>
+            <div id="audit-list" class="grid gap-3 lg:grid-cols-2"></div>
+          </div>
+
+          <div class="border-t pt-4 space-y-3">
+            <h3 class="text-sm font-semibold">4. Bốc thăm may mắn</h3>
             <div class="flex flex-wrap items-end gap-3">
               <label class="text-sm font-medium">Ngày bốc thăm<input type="date" id="draw-date" class="mt-1 block rounded-lg border border-slate-300 px-3 py-2"></label>
               <label class="text-sm"><span class="block mb-1">Danh sách</span><select id="draw-mode" class="rounded-lg border border-slate-300 px-3 py-2"><option value="onsite">Đang có mặt (đã vào, chưa ra)</option><option value="attended">Đã từng điểm danh vào trong ngày</option></select></label>
@@ -186,7 +204,7 @@ window.addEventListener('load', () => {
   $('filter-date').value = fmtDate(t);
   $('pmcc-from').value = fmtDate(f); $('pmcc-to').value = fmtDate(t);
   $('dat-from').value = fmtDate(f); $('dat-to').value = fmtDate(t);
-  $('draw-date').value = fmtDate(t);
+  $('draw-date').value = fmtDate(t); $('audit-date').value = fmtDate(t);
   if (adminToken) { showDashboard(); loadDashboardData(); loadGeofenceConfig(); }
 });
 
@@ -633,6 +651,115 @@ async function drawLuckyWinner() {
     btn.textContent = 'Quay số may mắn';
   }
 }
+
+// ===== HẬU KIỂM ẢNH =====
+let auditRows = [], auditLocalFiles = new Map(), auditLocalAmbiguous = new Set(), auditObjectUrls = new Map();
+$('audit-local-folder').addEventListener('change', e => {
+  auditLocalFiles.clear(); auditLocalAmbiguous.clear(); auditObjectUrls.forEach(url => URL.revokeObjectURL(url)); auditObjectUrls.clear();
+  (Array.from(e.target.files || [])).forEach(file => {
+    const base = file.name.replace(/\.[^.]+$/, '').trim().toUpperCase();
+    if (/^[A-Z0-9_-]{2,40}$/.test(base) && /^image\//i.test(file.type)) { if (auditLocalFiles.has(base)) auditLocalAmbiguous.add(base); else auditLocalFiles.set(base, file); }
+  });
+  $('audit-local-status').textContent = auditLocalFiles.size + ' ảnh; ' + auditLocalAmbiguous.size + ' mã bị trùng tên.';
+  if (auditRows.length) renderImageAudit();
+});
+
+function saveAuditDriveFolder() {
+  const folderId = $('audit-drive-folder').value.trim();
+  if (!folderId) { $('audit-msg').textContent = 'Hãy nhập Folder ID Google Drive.'; return; }
+  $('audit-msg').textContent = 'Đang kiểm tra quyền truy cập thư mục...';
+  AttendanceAPI.post('setReviewDriveFolder', { token: adminToken, folderId }).then(r => {
+    $('audit-msg').textContent = r && r.success ? ('Đã kết nối: ' + r.folderName) : ((r && r.message) || 'Không kết nối được Drive.');
+  }).catch(e => $('audit-msg').textContent = 'Lỗi kết nối: ' + e.message);
+}
+
+function loadImageAudit() {
+  if (!adminToken) return;
+  const date = $('audit-date').value;
+  if (!date) { $('audit-msg').textContent = 'Hãy chọn ngày hậu kiểm.'; return; }
+  $('audit-msg').textContent = 'Đang tải dữ liệu điểm danh và ảnh hồ sơ từ Drive...';
+  $('audit-list').innerHTML = ''; auditRows = [];
+  AttendanceAPI.post('getImageAuditData', { token: adminToken, date }).then(r => {
+    if (!r || !r.success) { $('audit-msg').textContent = (r && r.message) || 'Không tải được dữ liệu.'; return; }
+    auditRows = r.rows || [];
+    $('audit-msg').textContent = `Ngày ${date}: ${auditRows.length} nhân viên có bản ghi điểm danh. Kho Drive: ${r.driveFolderConfigured ? r.driveFolderName : 'chưa kết nối'}. Ảnh máy tính: ${auditLocalFiles.size}.`;
+    renderImageAudit();
+  }).catch(e => $('audit-msg').textContent = 'Lỗi: ' + e.message);
+}
+
+function auditImageSource(row) {
+  const local = auditLocalFiles.get(row.code);
+  if (auditLocalAmbiguous.has(row.code)) return { ambiguous: true, source: 'Máy tính' };
+  if (local) {
+    if (!auditObjectUrls.has(row.code)) auditObjectUrls.set(row.code, URL.createObjectURL(local));
+    return { url: auditObjectUrls.get(row.code), source: 'Máy tính', refId: '' };
+  }
+  if (row.referenceAmbiguous) return { ambiguous: true, source: 'Google Drive' };
+  if (row.referencePhotoId) return { fileId: row.referencePhotoId, source: 'Google Drive', refId: row.referencePhotoId };
+  return null;
+}
+
+async function loadAuditImage(fileId) {
+  if (!fileId) return '';
+  const r = await AttendanceAPI.post('getPhoto', { token: adminToken, fileId });
+  return r && r.success ? r.dataUrl : '';
+}
+
+async function renderImageAudit() {
+  const host = $('audit-list'); host.innerHTML = '';
+  let totalEvents = 0, missingSelfie = 0, missingRef = 0;
+  for (const row of auditRows) {
+    const ref = auditImageSource(row);
+    for (const ev of [{key:'in', label:'Ảnh vào', id:row.photoInId, time:row.timeIn}, {key:'out', label:'Ảnh ra', id:row.photoOutId, time:row.timeOut}]) {
+      if (!ev.id && (!ev.time || ev.time === '--:--')) continue;
+      totalEvents++;
+      if (!ev.id) missingSelfie++;
+      if (!ref) missingRef++;
+      const prior = ev.key === 'in' ? row.auditIn : row.auditOut;
+      const card = document.createElement('article');
+      card.className = 'rounded-xl border border-slate-200 bg-white p-3 space-y-3';
+      card.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><div><b>${esc(row.code)} — ${esc(row.name)}</b><div class="text-xs text-slate-500">${ev.label} · ${esc(ev.time || 'Không có giờ')}</div></div><span class="rounded-full bg-slate-100 px-2 py-1 text-xs">${ref && !ref.ambiguous ? 'Có ảnh hồ sơ' : (ref && ref.ambiguous ? 'Trùng mã ảnh — cần xử lý' : 'Thiếu ảnh hồ sơ')}</span></div>
+        <div class="grid grid-cols-2 gap-2"><div><div class="mb-1 text-xs font-semibold">Ảnh điểm danh</div><div class="flex h-40 items-center justify-center overflow-hidden rounded-lg bg-slate-100" data-selfie><span class="text-xs text-slate-400">${ev.id ? 'Đang tải...' : 'Không có ảnh'}</span></div></div><div><div class="mb-1 text-xs font-semibold">Ảnh hồ sơ (${ref ? ref.source : 'chưa có'})</div><div class="flex h-40 items-center justify-center overflow-hidden rounded-lg bg-slate-100" data-reference><span class="text-xs text-slate-400">${ref && ref.ambiguous ? 'Có nhiều ảnh trùng mã' : (ref ? 'Đang tải...' : 'Chưa tìm thấy ảnh')}</span></div></div></div>
+        <label class="block text-xs font-medium">Kết quả hậu kiểm<select data-decision class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"><option value="Cần kiểm tra lại">Cần kiểm tra lại</option><option value="Khớp ảnh">Khớp ảnh</option><option value="Không khớp">Không khớp</option><option value="Thiếu ảnh hồ sơ">Thiếu ảnh hồ sơ</option><option value="Thiếu ảnh điểm danh">Thiếu ảnh điểm danh</option></select></label>
+        <label class="block text-xs font-medium">Ghi chú<input data-note maxlength="500" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Ghi chú của người hậu kiểm"></label>
+        <button data-save class="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white">Lưu kết quả ${ev.key === 'in' ? 'ảnh vào' : 'ảnh ra'}</button><span data-save-msg class="ml-2 text-xs text-slate-500"></span>`;
+      host.appendChild(card);
+      if (prior) { card.querySelector('[data-decision]').value = prior.decision || 'Cần kiểm tra lại'; card.querySelector('[data-note]').value = prior.note || ''; card.querySelector('[data-save-msg]').textContent = 'Đã lưu ' + (prior.checkedAt || '') + (prior.reviewer ? ' bởi ' + prior.reviewer : ''); }
+      card.querySelector('[data-save]').addEventListener('click', () => saveAuditDecision(row, ev, ref, card));
+      const selfieBox = card.querySelector('[data-selfie]'), refBox = card.querySelector('[data-reference]');
+      if (ev.id) loadAuditImage(ev.id).then(url => setAuditImg(selfieBox, url, 'Không tải được ảnh selfie'));
+      if (ref && !ref.ambiguous) {
+        if (ref.url) setAuditImg(refBox, ref.url, 'Không đọc được ảnh hồ sơ');
+        else loadAuditImage(ref.fileId).then(url => setAuditImg(refBox, url, 'Không tải được ảnh hồ sơ'));
+      }
+    }
+  }
+  $('audit-summary').classList.remove('hidden');
+  $('audit-summary').innerHTML = `<div class="rounded-lg bg-slate-50 p-3">Lượt cần kiểm tra<b class="block text-xl">${totalEvents}</b></div><div class="rounded-lg bg-slate-50 p-3">Thiếu ảnh selfie<b class="block text-xl">${missingSelfie}</b></div><div class="rounded-lg bg-slate-50 p-3">Thiếu ảnh hồ sơ<b class="block text-xl">${missingRef}</b></div><div class="rounded-lg bg-slate-50 p-3">Ảnh máy tính<b class="block text-xl">${auditLocalFiles.size}</b></div>`;
+  if (!totalEvents) host.innerHTML = '<div class="rounded-lg border border-slate-200 p-4 text-sm text-slate-500">Không có lượt điểm danh có ảnh hoặc thời gian vào/ra trong ngày này.</div>';
+}
+
+function setAuditImg(box, url, fallback) {
+  if (!box || !box.isConnected) return;
+  if (!url) { box.innerHTML = `<span class="px-2 text-center text-xs text-rose-600">${fallback}</span>`; return; }
+  const img = document.createElement('img'); img.src = url; img.alt = 'Ảnh phục vụ hậu kiểm'; img.className = 'h-full w-full object-contain';
+  img.onerror = () => { box.textContent = fallback; }; box.innerHTML = ''; box.appendChild(img);
+}
+
+function saveAuditDecision(row, ev, ref, card) {
+  const btn = card.querySelector('[data-save]'), msg = card.querySelector('[data-save-msg]');
+  btn.disabled = true; btn.textContent = 'Đang lưu...';
+  AttendanceAPI.post('saveImageAuditDecision', {
+    token: adminToken, date: row.date, code: row.code, event: ev.key,
+    decision: card.querySelector('[data-decision]').value,
+    note: card.querySelector('[data-note]').value,
+    selfieId: ev.id || '', referenceId: ref && ref.refId || '', source: ref ? (ref.ambiguous ? 'Trùng mã' : ref.source) : 'Không có ảnh'
+  }).then(r => {
+    msg.textContent = r && r.success ? 'Đã lưu nhật ký.' : ((r && r.message) || 'Lưu thất bại.');
+    if (r && r.success) msg.className = 'ml-2 text-xs text-emerald-700';
+  }).catch(e => { msg.textContent = 'Lỗi: ' + e.message; }).finally(() => { btn.disabled = false; btn.textContent = ev.key === 'in' ? 'Lưu kết quả ảnh vào' : 'Lưu kết quả ảnh ra'; });
+}
+
 </script>
 </body>
 </html>

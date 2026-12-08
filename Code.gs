@@ -106,6 +106,10 @@ function doPost(e) {
     else if (action === 'exportPmcc') result = exportPmcc(d.token, d.from, d.to, d.skipWarned);
     else if (action === 'exportAttlogDat') result = exportAttlogDat_(d.token, d.from, d.to, d.skipWarned);
     else if (action === 'getPresentEmployees') result = getPresentEmployees_(d.token, d.date, d.mode);
+    else if (action === 'setReviewDriveFolder') result = setReviewDriveFolder_(d.token, d.folderId);
+    else if (action === 'getImageAuditData') result = getImageAuditData_(d.token, d.date);
+    else if (action === 'saveImageAuditDecision') result = saveImageAuditDecision_(d);
+    else if (action === 'getReviewDrivePhoto') result = getPhoto(d.token, d.fileId);
     else result = { success: false, ok: false, message: 'API action không hợp lệ.' };
 
     return postMessageHtml_(nonce, result);
@@ -1103,4 +1107,111 @@ function getPresentEmployees_(token, date, mode) {
   var people = Object.keys(by).map(function (k) { return by[k]; }).filter(function (x) { return mode === 'attended' || x.present; });
   people.sort(function (a, b) { return a.code.localeCompare(b.code, undefined, { numeric: true }); });
   return { success: true, date: date, mode: mode || 'onsite', people: people };
+}
+
+
+// ===== HẬU KIỂM ẢNH NHÂN VIÊN =====
+var IMAGE_AUDIT_SHEET = 'HauKiemAnh';
+var REVIEW_DRIVE_FOLDER_PROP = 'REVIEW_PHOTO_FOLDER_ID';
+
+function setReviewDriveFolder_(token, folderId) {
+  if (!isAdminTokenValid_(token)) return { success: false, message: 'Phiên đăng nhập hết hạn.' };
+  folderId = String(folderId || '').trim();
+  if (!/^[A-Za-z0-9_-]{10,}$/.test(folderId)) return { success: false, message: 'Folder ID Google Drive không hợp lệ.' };
+  try {
+    var folder = DriveApp.getFolderById(folderId);
+    // Force a read to verify current account has access.
+    folder.getName();
+    PropertiesService.getScriptProperties().setProperty(REVIEW_DRIVE_FOLDER_PROP, folderId);
+    CacheService.getScriptCache().remove('review:drive:index:v1');
+    return { success: true, folderName: folder.getName(), message: 'Đã kết nối thư mục ảnh hồ sơ trên Google Drive.' };
+  } catch (e) {
+    return { success: false, message: 'Không truy cập được thư mục. Hãy kiểm tra Folder ID và quyền của tài khoản triển khai Apps Script.' };
+  }
+}
+
+function getReviewDriveIndex_() {
+  return cacheJson_('review:drive:index:v1', 300, function () {
+    var id = PropertiesService.getScriptProperties().getProperty(REVIEW_DRIVE_FOLDER_PROP);
+    if (!id) return {};
+    var folder = DriveApp.getFolderById(id), files = folder.getFiles(), out = {}, duplicates = {};
+    while (files.hasNext()) {
+      var f = files.next(), name = f.getName();
+      if (f.isTrashed()) continue;
+      var base = name.replace(/\.[^.]+$/, '').trim().toUpperCase();
+      // Chỉ nhận tên file trùng chính xác mã nhân viên để tránh ghép nhầm.
+      if (!/^[A-Z0-9_-]{2,40}$/.test(base)) continue;
+      var mime = f.getMimeType();
+      if (!/^image\/(jpeg|png|webp)$/.test(mime)) continue;
+      if (out[base]) duplicates[base] = true;
+      else out[base] = { fileId: f.getId(), name: name };
+    }
+    Object.keys(duplicates).forEach(function (code) { delete out[code]; });
+    return { byCode: out, duplicates: duplicates };
+  }) || {};
+}
+
+function getImageAuditData_(token, dateStr) {
+  if (!isAdminTokenValid_(token)) return { success: false, message: 'Phiên đăng nhập hết hạn.' };
+  dateStr = String(dateStr || fmt_(new Date(), 'yyyy-MM-dd'));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return { success: false, message: 'Ngày hậu kiểm không hợp lệ.' };
+  try {
+    var dashboard = getAdminDashboardData(token, dateStr);
+    if (!dashboard || !dashboard.success) return dashboard || { success: false, message: 'Không tải được dữ liệu điểm danh.' };
+    var driveIndex = getReviewDriveIndex_(), index = driveIndex.byCode || {}, duplicates = driveIndex.duplicates || {}, staff = loadAllStaff_() || {};
+    var people = (dashboard.detailRecords || []).filter(function (r) { return r && r.id && (r.photoInId || r.photoOutId || r.timeIn !== '--:--'); });
+    var rows = people.map(function (r) {
+      var code = String(r.id || '').trim().toUpperCase(), ref = index[code] || null;
+      return {
+        code: code, name: r.name || (staff[code] && staff[code].name) || '', dept: r.dept || '',
+        date: dateStr, timeIn: r.timeIn || '', timeOut: r.timeOut || '',
+        photoInId: r.photoInId || '', photoOutId: r.photoOutId || '',
+        referencePhotoId: ref ? ref.fileId : '', referencePhotoName: ref ? ref.name : '',
+        driveReferenceAvailable: !!ref, referenceAmbiguous: !!duplicates[code],
+        auditIn: auditMap[code + '|in'] || null, auditOut: auditMap[code + '|out'] || null
+      };
+    });
+    var auditSh = getImageAuditSheet_(), auditMap = {};
+    if (auditSh.getLastRow() > 1) {
+      var auditValues = auditSh.getRange(2, 1, auditSh.getLastRow() - 1, 11).getValues();
+      auditValues.forEach(function (a) {
+        var ad = String(a[1] || ''), ac = String(a[2] || '').trim().toUpperCase(), ae = String(a[4] || '');
+        if (ad === dateStr && ac && ae) auditMap[ac + '|' + (ae === 'Ra' ? 'out' : 'in')] = { decision: String(a[5] || ''), note: String(a[6] || ''), reviewer: String(a[7] || ''), checkedAt: isDate_(a[0]) ? fmt_(a[0], 'yyyy-MM-dd HH:mm:ss') : '' };
+      });
+    }
+    var folderId = PropertiesService.getScriptProperties().getProperty(REVIEW_DRIVE_FOLDER_PROP) || '';
+    var folderName = '';
+    if (folderId) { try { folderName = DriveApp.getFolderById(folderId).getName(); } catch (e) {} }
+    return { success: true, date: dateStr, rows: rows, driveFolderConfigured: !!folderId, driveFolderName: folderName, count: rows.length };
+  } catch (e) { return { success: false, message: 'Lỗi tải hậu kiểm: ' + e.toString() }; }
+}
+
+function getImageAuditSheet_() {
+  var ss = getSS_(), sh = ss.getSheetByName(IMAGE_AUDIT_SHEET);
+  var headers = ['Thời điểm','Ngày điểm danh','Mã NV','Họ tên','Lượt','Kết quả hậu kiểm','Ghi chú','Người hậu kiểm','ID ảnh selfie','ID ảnh hồ sơ','Nguồn ảnh hồ sơ'];
+  if (!sh) { sh = ss.insertSheet(IMAGE_AUDIT_SHEET); sh.appendRow(headers); sh.setFrozenRows(1); sh.getRange(1,1,1,headers.length).setFontWeight('bold'); }
+  return sh;
+}
+
+function saveImageAuditDecision_(d) {
+  d = d || {};
+  if (!isAdminTokenValid_(d.token)) return { success: false, message: 'Phiên đăng nhập hết hạn.' };
+  var date = String(d.date || ''), code = String(d.code || '').trim().toUpperCase();
+  var event = d.event === 'out' ? 'Ra' : (d.event === 'in' ? 'Vào' : '');
+  var decision = String(d.decision || '');
+  var allowed = ['Khớp ảnh','Không khớp','Thiếu ảnh hồ sơ','Thiếu ảnh điểm danh','Cần kiểm tra lại'];
+  var note = String(d.note || '').trim().slice(0, 500);
+  var selfieId = String(d.selfieId || ''), referenceId = String(d.referenceId || '');
+  var source = ['Máy tính','Google Drive','Không có ảnh','Trùng mã'].indexOf(String(d.source || '')) >= 0 ? String(d.source) : 'Không có ảnh';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^[A-Z0-9_-]{2,40}$/.test(code) || !event || allowed.indexOf(decision) < 0)
+    return { success: false, message: 'Thông tin hậu kiểm không hợp lệ.' };
+  if (note.length > 500) return { success: false, message: 'Ghi chú quá dài.' };
+  var staff = (loadAllStaff_() || {})[code];
+  if (!staff) return { success: false, message: 'Không tìm thấy mã nhân viên trong danh sách nhân sự.' };
+  var lock = LockService.getScriptLock(); lock.waitLock(15000);
+  try {
+    var sh = getImageAuditSheet_();
+    sh.appendRow([new Date(), date, code, staff.name || '', event, decision, note, getAdminCredentials_().username, selfieId, referenceId, source]);
+    return { success: true, message: 'Đã lưu kết quả hậu kiểm.' };
+  } finally { lock.releaseLock(); }
 }
