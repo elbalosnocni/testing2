@@ -126,7 +126,7 @@
 
           <div class="border-t pt-4 space-y-3">
             <h3 class="text-sm font-semibold">3. Hậu kiểm hình ảnh nhân viên</h3>
-            <p class="text-xs text-slate-600">Đối chiếu thủ công ảnh selfie điểm danh vào/ra với ảnh hồ sơ theo đúng mã nhân viên. Ảnh trên máy tính được ưu tiên; nếu không có thì dùng ảnh từ Google Drive.</p>
+            <p class="text-xs text-slate-600">Đối chiếu ảnh selfie vào/ra với ảnh hồ sơ theo mã nhân viên. Có thể chạy phân tích tương đồng khuôn mặt ngay trên trình duyệt để hỗ trợ người kiểm tra; ảnh và đặc trưng khuôn mặt không được gửi lên máy chủ. GPS điểm danh được lấy bằng Geolocation API và đối chiếu với vùng cho phép.</p>
             <div class="grid gap-3 md:grid-cols-3">
               <label class="text-sm">Ngày hậu kiểm<input type="date" id="audit-date" class="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"></label>
               <label class="text-sm md:col-span-2">Google Drive Folder ID (chứa ảnh tên dạng NV001.jpg)<input id="audit-drive-folder" type="text" placeholder="Dán ID thư mục Google Drive" class="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"></label>
@@ -718,14 +718,22 @@ async function renderImageAudit() {
       const prior = ev.key === 'in' ? row.auditIn : row.auditOut;
       const card = document.createElement('article');
       card.className = 'rounded-xl border border-slate-200 bg-white p-3 space-y-3';
-      card.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><div><b>${esc(row.code)} — ${esc(row.name)}</b><div class="text-xs text-slate-500">${ev.label} · ${esc(ev.time || 'Không có giờ')}</div></div><span class="rounded-full bg-slate-100 px-2 py-1 text-xs">${ref && !ref.ambiguous ? 'Có ảnh hồ sơ' : (ref && ref.ambiguous ? 'Trùng mã ảnh — cần xử lý' : 'Thiếu ảnh hồ sơ')}</span></div>
+      const gps = ev.key === 'in'
+        ? { lat: row.latIn, lng: row.lngIn, accuracy: row.accuracyIn, distance: row.distanceIn }
+        : { lat: row.latOut, lng: row.lngOut, accuracy: row.accuracyOut, distance: row.distanceOut };
+      const hasGps = gps.lat !== null && gps.lat !== undefined && gps.lng !== null && gps.lng !== undefined;
+      const mapUrl = hasGps ? `https://www.google.com/maps?q=${encodeURIComponent(gps.lat + ',' + gps.lng)}` : '';
+      card.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><div><b>${esc(row.code)} — ${esc(row.name)}</b><div class="text-xs text-slate-500">${ev.label} · ${esc(ev.time || 'Không có giờ')} · ${esc(row.dept || '')}</div></div><span class="rounded-full bg-slate-100 px-2 py-1 text-xs">${ref && !ref.ambiguous ? 'Có ảnh hồ sơ' : (ref && ref.ambiguous ? 'Trùng mã ảnh — cần xử lý' : 'Thiếu ảnh hồ sơ')}</span></div>
         <div class="grid grid-cols-2 gap-2"><div><div class="mb-1 text-xs font-semibold">Ảnh điểm danh</div><div class="flex h-40 items-center justify-center overflow-hidden rounded-lg bg-slate-100" data-selfie><span class="text-xs text-slate-400">${ev.id ? 'Đang tải...' : 'Không có ảnh'}</span></div></div><div><div class="mb-1 text-xs font-semibold">Ảnh hồ sơ (${ref ? ref.source : 'chưa có'})</div><div class="flex h-40 items-center justify-center overflow-hidden rounded-lg bg-slate-100" data-reference><span class="text-xs text-slate-400">${ref && ref.ambiguous ? 'Có nhiều ảnh trùng mã' : (ref ? 'Đang tải...' : 'Chưa tìm thấy ảnh')}</span></div></div></div>
+        <div class="rounded-lg bg-slate-50 p-2 text-xs" data-gps>${hasGps ? `GPS điểm danh: ${Number(gps.lat).toFixed(6)}, ${Number(gps.lng).toFixed(6)} · Sai số: ${gps.accuracy ? Math.round(Number(gps.accuracy)) + ' m' : 'không rõ'} · Cách tâm vùng cho phép: ${gps.distance !== null && gps.distance !== undefined ? Math.round(Number(gps.distance)) + ' m' : 'không có dữ liệu'} · <a class="text-indigo-700 underline" target="_blank" rel="noopener" href="${mapUrl}">Mở bản đồ</a>` : 'Không có tọa độ GPS được lưu cho lượt này.'}</div>
+        <div class="flex flex-wrap items-center gap-2"><button type="button" data-ai-check class="rounded-lg border border-indigo-300 px-3 py-2 text-xs font-semibold text-indigo-700">Phân tích tương đồng khuôn mặt</button><span data-ai-result class="text-xs text-slate-600">AI chỉ hỗ trợ tham khảo; người quản trị quyết định kết quả.</span></div>
         <label class="block text-xs font-medium">Kết quả hậu kiểm<select data-decision class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"><option value="Cần kiểm tra lại">Cần kiểm tra lại</option><option value="Khớp ảnh">Khớp ảnh</option><option value="Không khớp">Không khớp</option><option value="Thiếu ảnh hồ sơ">Thiếu ảnh hồ sơ</option><option value="Thiếu ảnh điểm danh">Thiếu ảnh điểm danh</option></select></label>
         <label class="block text-xs font-medium">Ghi chú<input data-note maxlength="500" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Ghi chú của người hậu kiểm"></label>
         <button data-save class="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white">Lưu kết quả ${ev.key === 'in' ? 'ảnh vào' : 'ảnh ra'}</button><span data-save-msg class="ml-2 text-xs text-slate-500"></span>`;
       host.appendChild(card);
       if (prior) { card.querySelector('[data-decision]').value = prior.decision || 'Cần kiểm tra lại'; card.querySelector('[data-note]').value = prior.note || ''; card.querySelector('[data-save-msg]').textContent = 'Đã lưu ' + (prior.checkedAt || '') + (prior.reviewer ? ' bởi ' + prior.reviewer : ''); }
       card.querySelector('[data-save]').addEventListener('click', () => saveAuditDecision(row, ev, ref, card));
+      card.querySelector('[data-ai-check]').addEventListener('click', () => compareAuditFaces(row, ev, ref, card));
       const selfieBox = card.querySelector('[data-selfie]'), refBox = card.querySelector('[data-reference]');
       if (ev.id) loadAuditImage(ev.id).then(url => setAuditImg(selfieBox, url, 'Không tải được ảnh selfie'));
       if (ref && !ref.ambiguous) {
@@ -737,6 +745,70 @@ async function renderImageAudit() {
   $('audit-summary').classList.remove('hidden');
   $('audit-summary').innerHTML = `<div class="rounded-lg bg-slate-50 p-3">Lượt cần kiểm tra<b class="block text-xl">${totalEvents}</b></div><div class="rounded-lg bg-slate-50 p-3">Thiếu ảnh selfie<b class="block text-xl">${missingSelfie}</b></div><div class="rounded-lg bg-slate-50 p-3">Thiếu ảnh hồ sơ<b class="block text-xl">${missingRef}</b></div><div class="rounded-lg bg-slate-50 p-3">Ảnh máy tính<b class="block text-xl">${auditLocalFiles.size}</b></div>`;
   if (!totalEvents) host.innerHTML = '<div class="rounded-lg border border-slate-200 p-4 text-sm text-slate-500">Không có lượt điểm danh có ảnh hoặc thời gian vào/ra trong ngày này.</div>';
+}
+
+// Human face analysis: tải thư viện/mô hình khi quản trị viên chủ động bấm nút.
+// Ảnh và embedding chỉ xử lý trong tab trình duyệt; không gửi embedding lên Apps Script.
+let auditHumanInstance = null, auditHumanLoading = null;
+function loadAuditHuman() {
+  if (auditHumanInstance) return Promise.resolve(auditHumanInstance);
+  if (auditHumanLoading) return auditHumanLoading;
+  auditHumanLoading = new Promise((resolve, reject) => {
+    const init = () => {
+      try {
+        if (!window.Human) throw new Error('Không tải được thư viện Human. Kiểm tra kết nối Internet/CDN.');
+        auditHumanInstance = new window.Human({
+          backend: 'webgl', debug: false, warmup: 'none', cacheModels: true,
+          modelBasePath: 'https://vladmandic.github.io/human-models/models/',
+          face: { enabled: true, detector: { rotation: true, maxDetected: 2 }, mesh: { enabled: true }, description: { enabled: true }, emotion: { enabled: false }, iris: { enabled: false } },
+          body: { enabled: false }, hand: { enabled: false }, object: { enabled: false }, segmentation: { enabled: false }, gesture: { enabled: false }
+        });
+        resolve(auditHumanInstance);
+      } catch (e) { auditHumanLoading = null; reject(e); }
+    };
+    if (window.Human) { init(); return; }
+    let script = document.querySelector('script[data-human-face-lib]');
+    if (!script) {
+      script = document.createElement('script'); script.src = 'https://cdn.jsdelivr.net/npm/@vladmandic/human@3.3.6/dist/human.js'; script.async = true; script.dataset.humanFaceLib = '1';
+      script.onload = init; script.onerror = () => { auditHumanLoading = null; reject(new Error('Không tải được thư viện nhận diện.')); };
+      document.head.appendChild(script);
+    } else { script.addEventListener('load', init, { once: true }); script.addEventListener('error', () => { auditHumanLoading = null; reject(new Error('Không tải được thư viện nhận diện.')); }, { once: true }); }
+  });
+  return auditHumanLoading;
+}
+function auditLoadImageElement(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(); img.onload = () => resolve(img); img.onerror = () => reject(new Error('Không giải mã được ảnh để phân tích.')); img.src = src;
+  });
+}
+async function getAuditReferenceUrl(ref) {
+  if (!ref || ref.ambiguous) return '';
+  if (ref.url) return ref.url;
+  return ref.fileId ? await loadAuditImage(ref.fileId) : '';
+}
+async function compareAuditFaces(row, ev, ref, card) {
+  const btn = card.querySelector('[data-ai-check]'), out = card.querySelector('[data-ai-result]');
+  btn.disabled = true; out.textContent = 'Đang tải mô hình và phân tích ảnh trên thiết bị...';
+  try {
+    if (!ev.id) throw new Error('Lượt điểm danh không có ảnh selfie.');
+    if (!ref || ref.ambiguous) throw new Error(ref && ref.ambiguous ? 'Mã ảnh hồ sơ bị trùng; hãy xử lý trùng tên trước.' : 'Không tìm thấy ảnh hồ sơ.');
+    const selfieUrl = await loadAuditImage(ev.id), referenceUrl = await getAuditReferenceUrl(ref);
+    if (!selfieUrl || !referenceUrl) throw new Error('Không tải đủ hai ảnh để so sánh.');
+    const human = await loadAuditHuman();
+    const images = await Promise.all([auditLoadImageElement(selfieUrl), auditLoadImageElement(referenceUrl)]);
+    const results = await Promise.all(images.map(img => human.detect(img)));
+    const faces = results.map(r => (r && r.face) || []);
+    if (faces.some(list => list.length !== 1)) throw new Error('Mỗi ảnh cần nhận diện đúng 1 khuôn mặt; ảnh nhiều mặt hoặc không rõ sẽ không được chấm.');
+    const a = faces[0][0].embedding, b = faces[1][0].embedding;
+    if (!a || !b) throw new Error('Mô hình không trích xuất được đặc trưng khuôn mặt.');
+    const similarity = human.match.similarity(a, b);
+    const pct = Math.round(similarity * 100);
+    out.textContent = `Điểm tương đồng mô hình: ${pct}% (tham khảo). Không tự động kết luận khớp/không khớp; cần người hậu kiểm xác nhận.`;
+    out.className = 'text-xs text-indigo-700';
+  } catch (e) {
+    out.textContent = 'Chưa phân tích được: ' + (e && e.message ? e.message : String(e));
+    out.className = 'text-xs text-rose-700';
+  } finally { btn.disabled = false; }
 }
 
 function setAuditImg(box, url, fallback) {
@@ -751,6 +823,7 @@ function saveAuditDecision(row, ev, ref, card) {
   btn.disabled = true; btn.textContent = 'Đang lưu...';
   AttendanceAPI.post('saveImageAuditDecision', {
     token: adminToken, date: row.date, code: row.code, event: ev.key,
+    gps: ev.key === 'in' ? { lat: row.latIn || '', lng: row.lngIn || '', accuracy: row.accuracyIn || '', distance: row.distanceIn || '' } : { lat: row.latOut || '', lng: row.lngOut || '', accuracy: row.accuracyOut || '', distance: row.distanceOut || '' },
     decision: card.querySelector('[data-decision]').value,
     note: card.querySelector('[data-note]').value,
     selfieId: ev.id || '', referenceId: ref && ref.refId || '', source: ref ? (ref.ambiguous ? 'Trùng mã' : ref.source) : 'Không có ảnh'

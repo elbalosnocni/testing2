@@ -1159,6 +1159,16 @@ function getImageAuditData_(token, dateStr) {
     var dashboard = getAdminDashboardData(token, dateStr);
     if (!dashboard || !dashboard.success) return dashboard || { success: false, message: 'Không tải được dữ liệu điểm danh.' };
     var driveIndex = getReviewDriveIndex_(), index = driveIndex.byCode || {}, duplicates = driveIndex.duplicates || {}, staff = loadAllStaff_() || {};
+    // Đọc nhật ký trước khi dựng rows. Bản trước tham chiếu auditMap trước khi khởi tạo,
+    // gây lỗi TypeError khi tải danh sách hậu kiểm.
+    var auditSh = getImageAuditSheet_(), auditMap = {};
+    if (auditSh.getLastRow() > 1) {
+      var auditValues = auditSh.getRange(2, 1, auditSh.getLastRow() - 1, Math.max(11, auditSh.getLastColumn())).getValues();
+      auditValues.forEach(function (a) {
+        var ad = String(a[1] || ''), ac = String(a[2] || '').trim().toUpperCase(), ae = String(a[4] || '');
+        if (ad === dateStr && ac && ae) auditMap[ac + '|' + (ae === 'Ra' ? 'out' : 'in')] = { decision: String(a[5] || ''), note: String(a[6] || ''), reviewer: String(a[7] || ''), checkedAt: isDate_(a[0]) ? fmt_(a[0], 'yyyy-MM-dd HH:mm:ss') : '' };
+      });
+    }
     var people = (dashboard.detailRecords || []).filter(function (r) { return r && r.id && (r.photoInId || r.photoOutId || r.timeIn !== '--:--'); });
     var rows = people.map(function (r) {
       var code = String(r.id || '').trim().toUpperCase(), ref = index[code] || null;
@@ -1168,17 +1178,13 @@ function getImageAuditData_(token, dateStr) {
         photoInId: r.photoInId || '', photoOutId: r.photoOutId || '',
         referencePhotoId: ref ? ref.fileId : '', referencePhotoName: ref ? ref.name : '',
         driveReferenceAvailable: !!ref, referenceAmbiguous: !!duplicates[code],
+        // GPS được thu tại thiết bị điểm danh bằng Geolocation API và đã được backend lưu trong ChamCong.
+        latIn: r.latIn || null, lngIn: r.lngIn || null, accuracyIn: r.accuracyIn || null, distanceIn: r.distanceIn || null,
+        latOut: r.latOut || null, lngOut: r.lngOut || null, accuracyOut: r.accuracyOut || null, distanceOut: r.distanceOut || null,
+        warning: r.warning || '',
         auditIn: auditMap[code + '|in'] || null, auditOut: auditMap[code + '|out'] || null
       };
     });
-    var auditSh = getImageAuditSheet_(), auditMap = {};
-    if (auditSh.getLastRow() > 1) {
-      var auditValues = auditSh.getRange(2, 1, auditSh.getLastRow() - 1, 11).getValues();
-      auditValues.forEach(function (a) {
-        var ad = String(a[1] || ''), ac = String(a[2] || '').trim().toUpperCase(), ae = String(a[4] || '');
-        if (ad === dateStr && ac && ae) auditMap[ac + '|' + (ae === 'Ra' ? 'out' : 'in')] = { decision: String(a[5] || ''), note: String(a[6] || ''), reviewer: String(a[7] || ''), checkedAt: isDate_(a[0]) ? fmt_(a[0], 'yyyy-MM-dd HH:mm:ss') : '' };
-      });
-    }
     var folderId = PropertiesService.getScriptProperties().getProperty(REVIEW_DRIVE_FOLDER_PROP) || '';
     var folderName = '';
     if (folderId) { try { folderName = DriveApp.getFolderById(folderId).getName(); } catch (e) {} }
@@ -1188,8 +1194,11 @@ function getImageAuditData_(token, dateStr) {
 
 function getImageAuditSheet_() {
   var ss = getSS_(), sh = ss.getSheetByName(IMAGE_AUDIT_SHEET);
-  var headers = ['Thời điểm','Ngày điểm danh','Mã NV','Họ tên','Lượt','Kết quả hậu kiểm','Ghi chú','Người hậu kiểm','ID ảnh selfie','ID ảnh hồ sơ','Nguồn ảnh hồ sơ'];
-  if (!sh) { sh = ss.insertSheet(IMAGE_AUDIT_SHEET); sh.appendRow(headers); sh.setFrozenRows(1); sh.getRange(1,1,1,headers.length).setFontWeight('bold'); }
+  var headers = ['Thời điểm','Ngày điểm danh','Mã NV','Họ tên','Lượt','Kết quả hậu kiểm','Ghi chú','Người hậu kiểm','ID ảnh selfie','ID ảnh hồ sơ','Nguồn ảnh hồ sơ','Vĩ độ điểm danh','Kinh độ điểm danh','Sai số GPS (m)','Khoảng cách vùng cho phép (m)'];
+  if (!sh) sh = ss.insertSheet(IMAGE_AUDIT_SHEET);
+  if (sh.getLastRow() === 0) { sh.appendRow(headers); sh.setFrozenRows(1); }
+  else if (sh.getLastColumn() < headers.length) sh.getRange(1, sh.getLastColumn() + 1, 1, headers.length - sh.getLastColumn()).setValues([headers.slice(sh.getLastColumn())]);
+  sh.getRange(1,1,1,headers.length).setFontWeight('bold');
   return sh;
 }
 
@@ -1203,6 +1212,8 @@ function saveImageAuditDecision_(d) {
   var note = String(d.note || '').trim().slice(0, 500);
   var selfieId = String(d.selfieId || ''), referenceId = String(d.referenceId || '');
   var source = ['Máy tính','Google Drive','Không có ảnh','Trùng mã'].indexOf(String(d.source || '')) >= 0 ? String(d.source) : 'Không có ảnh';
+  var gps = d.gps || {}, lat = gps.lat === '' || gps.lat === null || gps.lat === undefined ? '' : Number(gps.lat), lng = gps.lng === '' || gps.lng === null || gps.lng === undefined ? '' : Number(gps.lng), accuracy = gps.accuracy === '' || gps.accuracy === null || gps.accuracy === undefined ? '' : Number(gps.accuracy), distance = gps.distance === '' || gps.distance === null || gps.distance === undefined ? '' : Number(gps.distance);
+  if ((lat !== '' && (!isFinite(lat) || lat < -90 || lat > 90)) || (lng !== '' && (!isFinite(lng) || lng < -180 || lng > 180))) return { success: false, message: 'Tọa độ GPS không hợp lệ.' };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^[A-Z0-9_-]{2,40}$/.test(code) || !event || allowed.indexOf(decision) < 0)
     return { success: false, message: 'Thông tin hậu kiểm không hợp lệ.' };
   if (note.length > 500) return { success: false, message: 'Ghi chú quá dài.' };
@@ -1211,7 +1222,7 @@ function saveImageAuditDecision_(d) {
   var lock = LockService.getScriptLock(); lock.waitLock(15000);
   try {
     var sh = getImageAuditSheet_();
-    sh.appendRow([new Date(), date, code, staff.name || '', event, decision, note, getAdminCredentials_().username, selfieId, referenceId, source]);
+    sh.appendRow([new Date(), date, code, staff.name || '', event, decision, note, getAdminCredentials_().username, selfieId, referenceId, source, lat, lng, accuracy, distance]);
     return { success: true, message: 'Đã lưu kết quả hậu kiểm.' };
   } finally { lock.releaseLock(); }
 }
