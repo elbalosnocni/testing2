@@ -655,7 +655,7 @@ async function drawLuckyWinner() {
 // ===== HẬU KIỂM ẢNH =====
 let auditRows = [], auditLocalFiles = new Map(), auditLocalAmbiguous = new Set(), auditObjectUrls = new Map();
 $('audit-local-folder').addEventListener('change', e => {
-  auditLocalFiles.clear(); auditLocalAmbiguous.clear(); auditObjectUrls.forEach(url => URL.revokeObjectURL(url)); auditObjectUrls.clear();
+  auditLocalFiles.clear(); auditLocalAmbiguous.clear(); auditRefEmbeddingCache.clear(); auditObjectUrls.forEach(url => URL.revokeObjectURL(url)); auditObjectUrls.clear();
   (Array.from(e.target.files || [])).forEach(file => {
     const base = file.name.replace(/\.[^.]+$/, '').trim().toUpperCase();
     if (/^[A-Z0-9_-]{2,40}$/.test(base) && /^image\//i.test(file.type)) { if (auditLocalFiles.has(base)) auditLocalAmbiguous.add(base); else auditLocalFiles.set(base, file); }
@@ -699,10 +699,16 @@ function auditImageSource(row) {
   return null;
 }
 
-async function loadAuditImage(fileId) {
-  if (!fileId) return '';
-  const r = await AttendanceAPI.post('getPhoto', { token: adminToken, fileId });
-  return r && r.success ? r.dataUrl : '';
+function loadAuditImage(fileId) {
+  if (!fileId) return Promise.resolve('');
+  if (!auditPhotoCache.has(fileId)) {
+    const p = AttendanceAPI.post('getPhoto', { token: adminToken, fileId })
+      .then(r => (r && r.success ? r.dataUrl : ''))
+      .catch(() => '');
+    auditPhotoCache.set(fileId, p);
+    p.then(url => { if (!url) auditPhotoCache.delete(fileId); }); // không cache kết quả lỗi
+  }
+  return auditPhotoCache.get(fileId);
 }
 
 async function renderImageAudit() {
@@ -750,30 +756,57 @@ async function renderImageAudit() {
 // Human face analysis: tải thư viện/mô hình khi quản trị viên chủ động bấm nút.
 // Ảnh và embedding chỉ xử lý trong tab trình duyệt; không gửi embedding lên Apps Script.
 let auditHumanInstance = null, auditHumanLoading = null;
+const AUDIT_HUMAN_SRC = 'https://cdn.jsdelivr.net/npm/@vladmandic/human@3.3.6/dist/human.js';
+// Bản build IIFE (dist/human.js) xuất ra namespace: window.Human = { Human: class, default: class, ... }.
+// Vì vậy `new window.Human()` gây lỗi "window.Human is not a constructor"; phải lấy lớp Human bên trong.
+function auditResolveHumanClass() {
+  const g = window.Human;
+  if (typeof g === 'function') return g;
+  if (g && typeof g.Human === 'function') return g.Human;
+  if (g && typeof g.default === 'function') return g.default;
+  return null;
+}
+function auditHumanConfig(backend) {
+  return {
+    backend, debug: false, warmup: 'none', cacheModels: true,
+    modelBasePath: 'https://vladmandic.github.io/human-models/models/',
+    filter: { enabled: true, equalization: false },
+    face: { enabled: true, detector: { rotation: false, maxDetected: 3, minConfidence: 0.3 }, mesh: { enabled: true }, description: { enabled: true }, emotion: { enabled: false }, iris: { enabled: false }, antispoof: { enabled: false }, liveness: { enabled: false } },
+    body: { enabled: false }, hand: { enabled: false }, object: { enabled: false }, segmentation: { enabled: false }, gesture: { enabled: false }
+  };
+}
+function auditLoadHumanScript() {
+  return new Promise((resolve, reject) => {
+    if (auditResolveHumanClass()) { resolve(); return; }
+    let script = document.querySelector('script[data-human-face-lib]');
+    const fail = () => { if (script) script.remove(); reject(new Error('Không tải được thư viện nhận diện từ CDN. Kiểm tra Internet/chặn CDN (cdn.jsdelivr.net).')); };
+    if (!script) {
+      script = document.createElement('script'); script.src = AUDIT_HUMAN_SRC; script.async = true; script.dataset.humanFaceLib = '1';
+      document.head.appendChild(script);
+    }
+    script.addEventListener('load', () => auditResolveHumanClass() ? resolve() : reject(new Error('Đã tải thư viện nhưng không tìm thấy lớp Human.')), { once: true });
+    script.addEventListener('error', fail, { once: true });
+  });
+}
 function loadAuditHuman() {
   if (auditHumanInstance) return Promise.resolve(auditHumanInstance);
   if (auditHumanLoading) return auditHumanLoading;
-  auditHumanLoading = new Promise((resolve, reject) => {
-    const init = () => {
+  auditHumanLoading = (async () => {
+    await auditLoadHumanScript();
+    const HumanClass = auditResolveHumanClass();
+    let lastErr = null;
+    // Thử WebGL trước; nếu thiết bị không hỗ trợ thì lùi về CPU để vẫn chạy được (chậm hơn).
+    for (const backend of ['webgl', 'cpu']) {
       try {
-        if (!window.Human) throw new Error('Không tải được thư viện Human. Kiểm tra kết nối Internet/CDN.');
-        auditHumanInstance = new window.Human({
-          backend: 'webgl', debug: false, warmup: 'none', cacheModels: true,
-          modelBasePath: 'https://vladmandic.github.io/human-models/models/',
-          face: { enabled: true, detector: { rotation: true, maxDetected: 2 }, mesh: { enabled: true }, description: { enabled: true }, emotion: { enabled: false }, iris: { enabled: false } },
-          body: { enabled: false }, hand: { enabled: false }, object: { enabled: false }, segmentation: { enabled: false }, gesture: { enabled: false }
-        });
-        resolve(auditHumanInstance);
-      } catch (e) { auditHumanLoading = null; reject(e); }
-    };
-    if (window.Human) { init(); return; }
-    let script = document.querySelector('script[data-human-face-lib]');
-    if (!script) {
-      script = document.createElement('script'); script.src = 'https://cdn.jsdelivr.net/npm/@vladmandic/human@3.3.6/dist/human.js'; script.async = true; script.dataset.humanFaceLib = '1';
-      script.onload = init; script.onerror = () => { auditHumanLoading = null; reject(new Error('Không tải được thư viện nhận diện.')); };
-      document.head.appendChild(script);
-    } else { script.addEventListener('load', init, { once: true }); script.addEventListener('error', () => { auditHumanLoading = null; reject(new Error('Không tải được thư viện nhận diện.')); }, { once: true }); }
-  });
+        const human = new HumanClass(auditHumanConfig(backend));
+        await human.load();
+        await human.init();
+        auditHumanInstance = human;
+        return human;
+      } catch (e) { lastErr = e; }
+    }
+    throw new Error('Không khởi tạo được mô hình nhận diện: ' + (lastErr && lastErr.message ? lastErr.message : lastErr));
+  })().catch(e => { auditHumanLoading = null; throw e; });
   return auditHumanLoading;
 }
 function auditLoadImageElement(src) {
@@ -781,6 +814,30 @@ function auditLoadImageElement(src) {
     const img = new Image(); img.onload = () => resolve(img); img.onerror = () => reject(new Error('Không giải mã được ảnh để phân tích.')); img.src = src;
   });
 }
+// Thu nhỏ ảnh về tối đa 800px (giữ tỉ lệ) để phân tích nhanh, đỡ tốn RAM/GPU; canvas cũng áp dụng đúng hướng EXIF.
+async function auditToCanvas(src, maxSide) {
+  const img = await auditLoadImageElement(src);
+  const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+  if (!w || !h) throw new Error('Ảnh không hợp lệ.');
+  const scale = Math.min(1, maxSide / Math.max(w, h));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * scale)); canvas.height = Math.max(1, Math.round(h * scale));
+  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+// Trả về embedding của đúng 1 khuôn mặt; nếu có nhiều mặt thì báo lỗi rõ ràng.
+async function auditGetEmbedding(human, src, label) {
+  const canvas = await auditToCanvas(src, 800);
+  const res = await human.detect(canvas);
+  const faces = (res && res.face) || [];
+  if (!faces.length) throw new Error('Không thấy khuôn mặt trong ' + label + '.');
+  if (faces.length > 1) throw new Error(label + ' có ' + faces.length + ' khuôn mặt; cần ảnh chỉ có 1 người.');
+  const emb = faces[0].embedding;
+  if (!emb || !emb.length) throw new Error('Không trích xuất được đặc trưng khuôn mặt của ' + label + '.');
+  return emb;
+}
+const auditPhotoCache = new Map();      // fileId -> Promise<dataUrl>, tránh tải lại cùng một ảnh từ Drive
+const auditRefEmbeddingCache = new Map(); // mã NV -> embedding ảnh hồ sơ (dùng chung cho lượt vào/ra)
 async function getAuditReferenceUrl(ref) {
   if (!ref || ref.ambiguous) return '';
   if (ref.url) return ref.url;
@@ -788,23 +845,29 @@ async function getAuditReferenceUrl(ref) {
 }
 async function compareAuditFaces(row, ev, ref, card) {
   const btn = card.querySelector('[data-ai-check]'), out = card.querySelector('[data-ai-result]');
-  btn.disabled = true; out.textContent = 'Đang tải mô hình và phân tích ảnh trên thiết bị...';
+  btn.disabled = true; out.className = 'text-xs text-slate-600'; out.textContent = 'Đang tải mô hình và phân tích ảnh trên thiết bị...';
   try {
     if (!ev.id) throw new Error('Lượt điểm danh không có ảnh selfie.');
     if (!ref || ref.ambiguous) throw new Error(ref && ref.ambiguous ? 'Mã ảnh hồ sơ bị trùng; hãy xử lý trùng tên trước.' : 'Không tìm thấy ảnh hồ sơ.');
-    const selfieUrl = await loadAuditImage(ev.id), referenceUrl = await getAuditReferenceUrl(ref);
-    if (!selfieUrl || !referenceUrl) throw new Error('Không tải đủ hai ảnh để so sánh.');
     const human = await loadAuditHuman();
-    const images = await Promise.all([auditLoadImageElement(selfieUrl), auditLoadImageElement(referenceUrl)]);
-    const results = await Promise.all(images.map(img => human.detect(img)));
-    const faces = results.map(r => (r && r.face) || []);
-    if (faces.some(list => list.length !== 1)) throw new Error('Mỗi ảnh cần nhận diện đúng 1 khuôn mặt; ảnh nhiều mặt hoặc không rõ sẽ không được chấm.');
-    const a = faces[0][0].embedding, b = faces[1][0].embedding;
-    if (!a || !b) throw new Error('Mô hình không trích xuất được đặc trưng khuôn mặt.');
+    out.textContent = 'Đang phân tích ảnh...';
+    const selfieUrl = await loadAuditImage(ev.id);
+    if (!selfieUrl) throw new Error('Không tải được ảnh selfie.');
+    // Chạy tuần tự: Human không hỗ trợ nhiều lệnh detect() song song trên cùng một instance.
+    const a = await auditGetEmbedding(human, selfieUrl, 'ảnh điểm danh');
+    const refKey = row.code + '|' + (ref.source || '') + '|' + (ref.refId || ref.url || '');
+    let b = auditRefEmbeddingCache.get(refKey);
+    if (!b) {
+      const referenceUrl = await getAuditReferenceUrl(ref);
+      if (!referenceUrl) throw new Error('Không tải được ảnh hồ sơ.');
+      b = await auditGetEmbedding(human, referenceUrl, 'ảnh hồ sơ');
+      auditRefEmbeddingCache.set(refKey, b);
+    }
     const similarity = human.match.similarity(a, b);
     const pct = Math.round(similarity * 100);
-    out.textContent = `Điểm tương đồng mô hình: ${pct}% (tham khảo). Không tự động kết luận khớp/không khớp; cần người hậu kiểm xác nhận.`;
-    out.className = 'text-xs text-indigo-700';
+    const band = pct >= 70 ? 'cao' : (pct >= 50 ? 'trung bình' : 'thấp');
+    out.textContent = `Điểm tương đồng mô hình: ${pct}% (mức ${band}, chỉ để tham khảo). Không tự động kết luận khớp/không khớp; cần người hậu kiểm xác nhận.`;
+    out.className = pct >= 50 ? 'text-xs text-indigo-700' : 'text-xs text-amber-700';
   } catch (e) {
     out.textContent = 'Chưa phân tích được: ' + (e && e.message ? e.message : String(e));
     out.className = 'text-xs text-rose-700';
